@@ -137,6 +137,36 @@ def save_foods(df: pd.DataFrame) -> None:
         st.error(f"Impossible d'écrire dans Google Sheets : {exc}")
 
 
+def build_category_subcategory_options(df: pd.DataFrame) -> list[tuple[str, str]]:
+    combos = []
+    for _, row in df.iterrows():
+        category = str(row["categorie"]).strip()
+        sub_category = str(row["sous_categorie"]).strip()
+        combos.append((category, sub_category))
+    unique_combos = sorted({combo for combo in combos}, key=lambda item: (item[0].lower(), item[1].lower()))
+    return [("", "")] + unique_combos
+
+
+def format_category_subcategory(option: tuple[str, str]) -> str:
+    category, sub_category = option
+    if not category and not sub_category:
+        return "Toutes catégories / Toutes sous-catégories"
+    if category and sub_category:
+        return f"{category} / {sub_category}"
+    if category:
+        return f"{category} / Toutes sous-catégories"
+    return f"Sans catégorie / {sub_category}"
+
+
+def get_filtered_food_names(df: pd.DataFrame, category: str, sub_category: str) -> list[str]:
+    filtered = df.copy()
+    if category:
+        filtered = filtered[filtered["categorie"].astype(str).str.strip() == category]
+    if sub_category:
+        filtered = filtered[filtered["sous_categorie"].astype(str).str.strip() == sub_category]
+    return filtered["nom"].dropna().astype(str).str.strip().tolist()
+
+
 def add_meal_row() -> None:
     st.session_state.meal_rows.append({"row_id": st.session_state.next_row_id})
     st.session_state.next_row_id += 1
@@ -191,12 +221,15 @@ def main() -> None:
                     updated_df = pd.concat([foods_df, pd.DataFrame([new_row])], ignore_index=True)
                     save_foods(updated_df)
                     st.success(f"Aliment '{new_row['nom']}' ajouté avec succès.")
-                    st.experimental_rerun()
+                    st.rerun()
 
     st.subheader("Journal des repas du jour")
     st.markdown(
         "Ajoutez un aliment, indiquez la quantité en grammes, et surveillez le total calorique instantanément."
     )
+
+    category_subcategory_options = build_category_subcategory_options(foods_df)
+    category_subcategory_labels = [format_category_subcategory(option) for option in category_subcategory_options]
 
     if st.button("Ajouter un aliment"):
         add_meal_row()
@@ -204,30 +237,53 @@ def main() -> None:
     total_calories = 0.0
     empty_meal = True
 
-    if not food_names:
+    if not category_subcategory_labels:
         st.warning(
-            "Aucun aliment trouvé dans Google Sheets. Veuillez ajouter des aliments dans la barre latérale."
+            "Aucune catégorie ou sous-catégorie disponible. Veuillez ajouter des aliments dans la barre latérale."
         )
 
     for row in st.session_state.meal_rows:
         row_id = row["row_id"]
         food_key = f"food_{row_id}"
         grams_key = f"grams_{row_id}"
+        category_subcategory_key = f"category_subcategory_{row_id}"
 
         if food_key not in st.session_state:
             st.session_state[food_key] = ""
         if grams_key not in st.session_state:
             st.session_state[grams_key] = 100
+        if category_subcategory_key not in st.session_state:
+            st.session_state[category_subcategory_key] = category_subcategory_labels[0]
+        if st.session_state[category_subcategory_key] not in category_subcategory_labels:
+            st.session_state[category_subcategory_key] = category_subcategory_labels[0]
 
-        cols = st.columns([4, 2, 1])
-        selected_food = cols[0].selectbox(
+        cols = st.columns([3, 3, 2, 1])
+        selected_category_subcategory_label = cols[0].selectbox(
+            "Catégorie / Sous-catégorie",
+            options=category_subcategory_labels,
+            index=category_subcategory_labels.index(st.session_state[category_subcategory_key]),
+            key=category_subcategory_key,
+        )
+
+        selected_index = category_subcategory_labels.index(selected_category_subcategory_label)
+        selected_category, selected_subcategory = category_subcategory_options[selected_index]
+        filtered_food_names = get_filtered_food_names(
+            foods_df,
+            selected_category,
+            selected_subcategory,
+        )
+
+        if st.session_state[food_key] not in filtered_food_names:
+            st.session_state[food_key] = ""
+
+        selected_food = cols[1].selectbox(
             "Aliment",
-            options=[food_placeholder] + food_names,
-            index=0 if st.session_state[food_key] not in food_names else food_names.index(st.session_state[food_key]) + 1,
+            options=[food_placeholder] + filtered_food_names,
+            index=0 if st.session_state[food_key] not in filtered_food_names else filtered_food_names.index(st.session_state[food_key]) + 1,
             key=food_key,
             format_func=lambda x: x if x != food_placeholder else food_placeholder,
         )
-        grams = cols[1].number_input(
+        grams = cols[2].number_input(
             "Quantité (g)",
             min_value=0,
             value=int(st.session_state[grams_key]),
@@ -235,9 +291,9 @@ def main() -> None:
             key=grams_key,
         )
 
-        if cols[2].button("Supprimer", key=f"remove_{row_id}"):
+        if cols[3].button("Supprimer", key=f"remove_{row_id}"):
             remove_meal_row(row_id)
-            st.experimental_rerun()
+            st.rerun()
 
         if selected_food != food_placeholder and selected_food in food_names:
             empty_meal = False
@@ -259,7 +315,7 @@ def main() -> None:
     col_metric.metric("Total calorique du jour", f"{total_calories:.1f} kcal")
     if col_reset.button("Réinitialiser la journée"):
         reset_meal_day()
-        st.experimental_rerun()
+        st.rerun()
 
     st.caption(
         "Les aliments sont lus depuis Google Sheets, le journal des repas reste en mémoire de session." 
